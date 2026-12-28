@@ -7,13 +7,16 @@
   <img src="https://img.shields.io/badge/Chrome-116%2B-1967D2?logo=googlechrome&amp;logoColor=white" alt="Chrome 116 or later">
   <img src="https://img.shields.io/badge/Manifest-V3-087C60" alt="Manifest V3">
   <a href="https://github.com/Artlands/Gitleaf/releases/latest"><img src="https://img.shields.io/github/v/release/Artlands/Gitleaf?color=35383d&amp;logo=github&amp;logoColor=white" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-087C60" alt="MIT License"></a>
 </p>
 <p align="center">
   <a href="https://github.com/sponsors/Artlands"><img src="https://img.shields.io/badge/Sponsor-Artlands-bf3978?logo=githubsponsors&amp;logoColor=white" alt="Sponsor Artlands"></a>
   <a href="https://paypal.me/lijie0416"><img src="https://img.shields.io/badge/PayPal-paypal.me%2Flijie0416-00457C?logo=paypal&amp;logoColor=white" alt="Donate via PayPal"></a>
 </p>
 
-![Push main.tex and figures/plot.pdf to the paper/ folder in a GitHub repository, or pull them back into Overleaf.](docs/sync.svg)
+<p align="center">
+  <img src="docs/sync.svg" width="820" alt="Push main.tex and figures/plot.pdf to the paper/ folder in a GitHub repository, or pull them back into Overleaf.">
+</p>
 
 Keep your paper alongside your code and data. Link Overleaf to `paper/` in
 your repository and Gitleaf syncs `main.tex` with `paper/main.tex`. Files
@@ -24,22 +27,22 @@ when to sync and review the file list before each push or pull.
 
 ## Get started
 
+Gitleaf requires **Chrome 116 or later**. If you’re creating a new GitHub
+repository, add a README to give the default branch its first commit.
+
 1. [Download Gitleaf v0.3.0](https://github.com/Artlands/Gitleaf/releases/download/v0.3.0/gitleaf.zip)
    and unzip it. See [GitHub Releases](https://github.com/Artlands/Gitleaf/releases/latest) for release notes.
-2. In Chrome 116 or later, open `chrome://extensions`, turn on **Developer mode**,
+2. In Chrome, open `chrome://extensions`, turn on **Developer mode**,
    and choose **Load unpacked**. Select the folder containing `manifest.json`.
 3. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new).
    Select the repository and give **Contents** read and write access.
 4. Open your project on [Overleaf](https://www.overleaf.com/project), click
    **Gitleaf** in Chrome’s extensions menu, paste the token, and choose **Save Token**.
-5. Choose **Link to GitHub**. Select a repository, check the branch, and
-   enter an optional subfolder. Leave it blank to use the repository root.
-   Choose **Link Project**.
+5. Choose **Link to GitHub**. Select a repository, choose a branch with
+   at least one commit, and enter an optional subfolder. Leave it blank to
+   use the repository root. Choose **Link Project**.
 
-Use a branch that already has a commit. For a new repository, adding a
-README when you create it is enough.
-
-## Sync your files
+## Using Gitleaf
 
 | Choose | What happens after confirmation |
 | --- | --- |
@@ -102,10 +105,10 @@ npm run build
 Load `dist/` using **Load unpacked**. After rebuilding, reload the extension
 in `chrome://extensions` and refresh any open Overleaf tabs.
 
-See [Design notes](DESIGN.md) for the sync algorithm and browser permissions.
-
 </details>
+
+See the [design notes](DESIGN.md) for the sync algorithm and browser permissions.
 
 ## License
 
-MIT
+[MIT License](LICENSE) · Copyright © 2026 Artlands
