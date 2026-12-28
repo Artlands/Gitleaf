@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/Chrome-116%2B-1967D2?logo=googlechrome&amp;logoColor=white" alt="Chrome 116 or later">
   <img src="https://img.shields.io/badge/Manifest-V3-087C60" alt="Manifest V3">
   <a href="https://github.com/Artlands/Gitleaf/releases/latest"><img src="https://img.shields.io/github/v/release/Artlands/Gitleaf?color=35383d&amp;logo=github&amp;logoColor=white" alt="Latest release"></a>
+  <a href="https://github.com/Artlands/Gitleaf/releases"><img src="https://img.shields.io/github/downloads/Artlands/Gitleaf/total?label=asset%20downloads&amp;color=087C60" alt="Total GitHub release asset downloads" title="Downloads of all release files, including checksums"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-087C60" alt="MIT License"></a>
 </p>
 <p align="center">
