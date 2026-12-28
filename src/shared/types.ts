@@ -86,6 +86,7 @@ export interface PopupMessage {
 }
 
 export interface SyncPreview {
+  revision: string;
   added: string[];
   modified: string[];
   deleted: string[];

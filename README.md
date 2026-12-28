@@ -1,135 +1,110 @@
-# Gitleaf
+<p align="center">
+  <img src="public/assets/gitleaf.svg" width="96" alt="Gitleaf icon">
+</p>
+<h1 align="center">Gitleaf</h1>
+<p align="center">Sync an Overleaf project with a GitHub repository or just one folder.</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Chrome-116%2B-1967D2?logo=googlechrome&amp;logoColor=white" alt="Chrome 116 or later">
+  <img src="https://img.shields.io/badge/Manifest-V3-087C60" alt="Manifest V3">
+  <a href="https://github.com/Artlands/Gitleaf/releases/latest"><img src="https://img.shields.io/github/v/release/Artlands/Gitleaf?color=35383d&amp;logo=github&amp;logoColor=white" alt="Latest release"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/sponsors/Artlands"><img src="https://img.shields.io/badge/Sponsor-Artlands-bf3978?logo=githubsponsors&amp;logoColor=white" alt="Sponsor Artlands"></a>
+  <a href="https://paypal.me/lijie0416"><img src="https://img.shields.io/badge/PayPal-paypal.me%2Flijie0416-00457C?logo=paypal&amp;logoColor=white" alt="Donate via PayPal"></a>
+</p>
 
-**Current version:** [v0.2.0](https://github.com/Artlands/Gitleaf/releases/tag/v0.2.0)
+![Push main.tex and figures/plot.pdf to the paper/ folder in a GitHub repository, or pull them back into Overleaf.](docs/sync.svg)
 
-> Sync Overleaf projects with GitHub repositories — no premium Overleaf subscription required.
+Keep your paper alongside your code and data. Link Overleaf to `paper/` in
+your repository and Gitleaf syncs `main.tex` with `paper/main.tex`. Files
+outside that folder stay untouched.
 
-Gitleaf is a Chrome extension that bridges [Overleaf](https://www.overleaf.com) (online LaTeX editor) and [GitHub](https://github.com). It lets you preview and push your Overleaf project to a GitHub repo (or a subfolder of one), and preview and pull files back into Overleaf — all from your browser, with no external server.
+Gitleaf runs in Chrome and works with free Overleaf accounts. You choose
+when to sync and review the file list before each push or pull.
 
-This is especially useful for free-tier Overleaf users who don't have access to Overleaf's built-in Git bridge, or for users who want to map an Overleaf project to a *subfolder* of an existing repo.
+## Get started
 
-![Gitleaf icon](public/assets/icon-128.png)
+1. [Download Gitleaf v0.3.0](https://github.com/Artlands/Gitleaf/releases/download/v0.3.0/gitleaf.zip)
+   and unzip it. See [GitHub Releases](https://github.com/Artlands/Gitleaf/releases/latest) for release notes.
+2. In Chrome 116 or later, open `chrome://extensions`, turn on **Developer mode**,
+   and choose **Load unpacked**. Select the folder containing `manifest.json`.
+3. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new).
+   Select the repository and give **Contents** read and write access.
+4. Open your project on [Overleaf](https://www.overleaf.com/project), click
+   **Gitleaf** in Chrome’s extensions menu, paste the token, and choose **Save Token**.
+5. Choose **Link to GitHub**. Select a repository, check the branch, and
+   enter an optional subfolder. Leave it blank to use the repository root.
+   Choose **Link Project**.
 
-## Features
+Use a branch that already has a commit. For a new repository, adding a
+README when you create it is enough.
 
-- **Push** — upload files from Overleaf to a GitHub repository as a clean commit
-- **Pull** — download files from a GitHub repository into your Overleaf project
-- **Preview before write** — review added, modified, and deleted files before confirming Push or Pull
-- **Subfolder mapping** — sync a specific subfolder of a repo (not just the whole repo)
-- **Ignore patterns** — skip files matching gitignore-style patterns
-- **GitHub PAT authentication** — fine-grained or classic personal access tokens
-- **Secure** — everything runs client-side; tokens are stored in `chrome.storage.local`
+## Sync your files
 
-## Quick Start
+| Choose | What happens after confirmation |
+| --- | --- |
+| **Push** | Gitleaf commits the Overleaf changes to the linked GitHub branch in one commit. |
+| **Pull** | Gitleaf applies the GitHub changes to the open Overleaf project. |
 
-1. Install the extension (see [Development](#development) for local setup).
-2. Open an Overleaf project page.
-3. Click the Gitleaf icon in your Chrome toolbar.
-4. Enter a [GitHub Personal Access Token](https://github.com/settings/tokens) with `Contents: Read and write` permissions.
-5. Link your Overleaf project to a GitHub repository, branch, and optional subfolder.
-6. Click **Push** to preview Overleaf-to-GitHub changes, or **Pull** to preview GitHub-to-Overleaf changes.
-7. Confirm the preview dialog to apply the changes.
+Review the added, modified, and deleted paths. Choose **Confirm Push** or
+**Confirm Pull** to proceed, or **Cancel** to leave both sides unchanged.
 
-### Getting a GitHub Token
+> [!IMPORTANT]
+> On the first sync, every included source file appears as added. A file
+> with the same path at the destination can be overwritten. Start with a
+> backup and choose the side with the version you want to keep.
 
-1. Go to **GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens**.
-2. Click **Generate new token**.
-3. Give it a name (e.g., `Gitleaf`), set an expiration, and under **Repository access** choose `Only select repositories`.
-4. Under **Repository permissions**, set **Contents** to `Read and write`.
-5. Copy the token and paste it into the Gitleaf popup.
+Later previews compare the source with the last successful sync. If you
+edited the same file on both sides, merge those edits yourself first.
+Gitleaf has no automatic merge. A pull writes files individually, so an
+interrupted pull can leave some changes applied.
 
-> Fine-grained tokens are recommended because they can be scoped to a single repository. Classic tokens with the `repo` scope also work.
+### Settings and privacy
 
-## Project Structure
+Right-click the Gitleaf icon and choose **Options** to disconnect GitHub,
+remove a project link, set a preferred branch, or add ignore patterns.
+Gitleaf skips `*.aux`, `*.log`, `*.synctex.gz`, `.vscode/`, and source files
+over 100 MiB.
 
-```
-src/
-  background/
-    service-worker.ts       # Message router and sync orchestrator
-    sync-engine.ts          # Push/pull change detection and ignore matching
-    github-client.ts        # GitHub REST API client + token validation
-    overleaf-client.ts      # Overleaf ZIP download and write helpers
-    storage.ts              # chrome.storage wrapper
-  content/
-    overleaf-content.ts     # Extracts project metadata from Overleaf pages
-  ui/
-    popup/                  # React popup UI (token, linking, previews, Push/Pull)
-    options/                # Settings and linked-project management UI
-  shared/
-    types.ts                # Shared TypeScript types
-    hash.ts                 # SHA-1 hashing utilities
-```
+Each push includes the Overleaf project ID in the commit message. Anyone
+who can read the repository history can see it.
+
+Gitleaf uses your existing Overleaf session and saves your GitHub token in
+local Chrome extension storage. Files travel between your browser,
+Overleaf, and GitHub. There’s no Gitleaf server or analytics.
+[Read the privacy policy](PRIVACY.md).
+
+## Support
+
+[Get help](.github/SUPPORT.md) · [Report a bug or suggest a feature](https://github.com/Artlands/Gitleaf/issues/new)
+
+If Gitleaf helps you write and collaborate, you can support development
+through [GitHub Sponsors](https://github.com/sponsors/Artlands) or
+[PayPal](https://paypal.me/lijie0416).
 
 ## Development
 
-### Prerequisites
+<details>
+<summary>Build and test locally with Node.js and npm</summary>
 
-- Node.js 18+
-- npm
-- Chrome or Chromium
+Use Node.js 22.12 or later. From a terminal, run
 
-### Setup
-
-```bash
-git clone <repo-url>
-cd gitleaf
-npm install
-```
-
-### Build & Load
-
-```bash
+```sh
+git clone https://github.com/Artlands/Gitleaf.git
+cd Gitleaf
+npm ci
+npm run lint
+npx tsc --noEmit
+npm test -- --run
 npm run build
 ```
 
-1. Go to `chrome://extensions/`
-2. Enable **Developer mode**
-3. Click **Load unpacked** and select the `dist/` folder
+Load `dist/` using **Load unpacked**. After rebuilding, reload the extension
+in `chrome://extensions` and refresh any open Overleaf tabs.
 
-### Scripts
+See [Design notes](DESIGN.md) for the sync algorithm and browser permissions.
 
-| Command | Description |
-|---------|-------------|
-| `npm run dev` | Start Vite dev server with HMR |
-| `npm run build` | Production build to `dist/` |
-| `npm run test` | Run tests with Vitest |
-| `npm run lint` | Lint source files |
-| `npm run format` | Format source files with Prettier |
-
-## How It Works
-
-### Push (Overleaf → GitHub)
-
-1. The content script reads the Overleaf project ID and CSRF token from the page.
-2. The service worker downloads the project as a ZIP archive via Overleaf's internal API.
-3. Files are extracted, SHA-1 hashes are computed, ignore patterns are applied, and changes are detected against the last sync state.
-4. The popup shows a preview of added, modified, and deleted files.
-5. After confirmation, changed files are committed to the configured GitHub branch via the Git Data API.
-6. The sync manifest is updated for next comparison.
-
-### Pull (GitHub → Overleaf)
-
-1. The service worker reads the repository tree from GitHub.
-2. If a subfolder is configured, only files under that GitHub prefix are considered.
-3. File hashes are compared against the sync manifest.
-4. The popup shows a preview of added, modified, and deleted files.
-5. After confirmation, files are written to Overleaf and deleted files are removed.
-6. The sync manifest is updated for next comparison.
-
-## Known Limitations
-
-- **No automatic sync** — Push and Pull are manual.
-- **No bidirectional Sync mode** — Use Push or Pull explicitly. Three-way conflict handling is future work.
-- **No conflict UI yet** — Concurrent edits on both sides require manual resolution before syncing.
-- **Overleaf internal endpoints** — Pull uses Overleaf web-editor endpoints that may change. If Pull fails, try refreshing the Overleaf tab and retrying.
-- **File size limit** — GitHub blobs over 100 MB are skipped.
-
-## Security
-
-- GitHub tokens are stored in `chrome.storage.local` (encrypted by Chrome at rest).
-- All processing happens locally in the browser — no data is sent to any Gitleaf server.
-- No analytics, no telemetry, no external CDN scripts.
-- Content scripts run only on `overleaf.com` origins.
+</details>
 
 ## License
 

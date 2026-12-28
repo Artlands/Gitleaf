@@ -78,20 +78,9 @@
 }
 
 .page-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 44px;
   height: 44px;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
-  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.3);
-}
-
-.page-icon svg {
-  width: 24px;
-  height: 24px;
-  fill: white;
+  flex-shrink: 0;
 }
 
 .page-heading h1 {

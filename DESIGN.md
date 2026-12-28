@@ -13,8 +13,8 @@ This document describes the current implementation, not the long-term product pl
 - Repository picker populated from `GET /user/repos`.
 - Fine-grained or classic GitHub PAT validation via `GET /user`.
 - Ignore patterns applied in both directions.
-- Large-file filtering for files over GitHub's 100 MB blob limit.
-- Local sync manifests keyed by Overleaf project ID.
+- Large-file filtering for files over GitHub's 100 MiB blob limit.
+- Local sync manifests keyed by Overleaf project ID and checked against the linked owner, repository, branch, and subfolder.
 
 Bidirectional automatic sync, conflict resolution UI, OAuth/PKCE, GitHub Device Flow, and alarm-based autosync are not implemented in the current extension.
 
@@ -43,9 +43,9 @@ The content script runs on `https://www.overleaf.com/project/*`. It extracts:
 - Project name
 - CSRF token
 - user ID when available
-- cached `rootFolder` metadata when available
+- fresh `rootFolder` metadata on pull confirmation when available
 
-The popup can also request fresh metadata from the content script before running sync operations. This is especially important for Pull, because Overleaf write endpoints need current CSRF and project-tree information.
+The popup requests lightweight metadata when opening the popup and previewing changes. Only a confirmed pull requests the project tree, so opening Gitleaf does not wait on a socket handshake.
 
 ### Service Worker
 
@@ -130,12 +130,12 @@ Paths in the manifest are Overleaf-relative paths. GitHub subfolder mapping is a
 
 1. The popup asks the service worker for a push preview.
 2. The service worker downloads the Overleaf project ZIP from `/project/:id/download/zip`.
-3. The ZIP is extracted with `fflate`.
-4. SHA-1 hashes are computed for each file.
-5. Ignore patterns and the 100 MB file limit are applied.
+3. The service worker uses `fflate.unzipSync` to avoid spawning nested workers.
+4. ZIP entries matching ignore rules or larger than 100 MiB are skipped before extraction.
+5. SHA-1 hashes are computed for the remaining files.
 6. `detectPushChanges` compares current Overleaf files with the manifest.
 7. The popup shows added, modified, and deleted paths.
-8. On confirmation, the service worker creates GitHub blobs, a tree, and a commit with the Git Data API.
+8. On confirmation, the worker checks the preview revision, including the GitHub branch head, then creates blobs, a tree, and a commit with the Git Data API.
 9. The target branch ref is advanced with `force: false`.
 10. A new manifest is stored.
 
@@ -146,14 +146,20 @@ Push writes one Git commit per confirmed operation. Commit messages include a `G
 1. The popup asks the service worker for a pull preview.
 2. The service worker fetches the recursive GitHub tree for the linked branch.
 3. If a subfolder is configured, only files under that prefix are considered.
-4. GitHub blobs are downloaded and SHA-1 hashes are computed.
-5. Ignore patterns and the 100 MB file limit are applied.
+4. The worker skips ignored and oversized entries using the tree metadata before downloading blobs.
+5. The remaining blobs are downloaded and hashed.
 6. `detectPullChanges` compares current GitHub files with the manifest.
 7. On confirmation, the service worker applies the same detected change set to Overleaf.
 8. The Overleaf client creates missing folders, uploads files, deletes removed entities, and refreshes project-tree data when cached metadata is stale.
 9. A new manifest is stored.
 
-Current pull application treats the GitHub side as the source of truth for the linked scope. It writes the full valid remote file set and applies detected deletions.
+Only added, modified, and deleted paths are applied. Preview and confirmation each read the Overleaf ZIP to check affected paths. Replacement involves separate deletion and upload requests. If upload fails, Gitleaf checks the path and attempts to restore the previous bytes if the file is missing. This cannot guarantee recovery or preserve editor history.
+
+### Preview consistency
+
+The popup returns a revision with each confirmation. The service worker recomputes it from the direction, project, linked target, last sync time, ordered change lists, source hashes, and either the GitHub branch head or the affected Overleaf hashes. A mismatch requires another preview. This check cannot detect a conflict that predates the preview or prevent concurrent Overleaf edits during writes.
+
+Both directions keep ignored and oversized source paths out of deletion detection and retain their previous manifest entries.
 
 ## GitHub Access
 
@@ -172,7 +178,7 @@ Implemented endpoints include:
 - `POST /repos/{owner}/{repo}/git/commits`
 - `PATCH /repos/{owner}/{repo}/git/refs/heads/{branch}`
 
-The extension stores PATs locally and does not currently run OAuth, PKCE, or Device Flow. `github-client.ts` contains Device Flow scaffolding with a placeholder client ID, but it is not wired into the UI.
+The service worker limits local storage to trusted extension contexts. The extension stores PATs locally and does not currently run OAuth, PKCE, or Device Flow. `github-client.ts` contains Device Flow scaffolding with a placeholder client ID, but it is not wired into the UI.
 
 ## Overleaf Access
 
@@ -216,7 +222,7 @@ The current extension does not request `identity`, `alarms`, `tabs`, or `<all_ur
 - No support for self-hosted Overleaf or non-GitHub remotes.
 - Renames are treated as delete plus add.
 - GitHub trees that GitHub marks as truncated are rejected.
-- Files over 100 MB are skipped.
+- Files over 100 MiB are skipped.
 - Overleaf write behavior depends on internal Overleaf endpoints that may change.
 
 ## Roadmap

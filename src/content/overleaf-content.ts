@@ -4,14 +4,7 @@
  */
 
 import { ContentScriptMessage } from '@shared/types';
-
-/**
- * Extract project ID from URL pattern: /project/:id
- */
-function extractProjectId(): string | null {
-  const match = window.location.pathname.match(/\/project\/([a-f0-9]+)/);
-  return match ? match[1] : null;
-}
+import { extractProjectId } from '@shared/project';
 
 /**
  * Extract project name from the page title or HTML
@@ -257,7 +250,7 @@ async function fetchProjectRootFolderViaSocket(projectId: string): Promise<unkno
 }
 
 async function fetchProjectRootFolder(): Promise<unknown | undefined> {
-  const projectId = extractProjectId();
+  const projectId = extractProjectId(window.location.href);
   const csrfToken = extractCSRFToken();
   const userId = extractMetaContent('ol-user_id');
 
@@ -275,7 +268,7 @@ async function fetchProjectRootFolder(): Promise<unknown | undefined> {
  * Send project metadata to service worker
  */
 function sendProjectMeta(): void {
-  const projectId = extractProjectId();
+  const projectId = extractProjectId(window.location.href);
   const projectName = extractProjectName();
   const csrfToken = extractCSRFToken();
   const userId = extractMetaContent('ol-user_id') || undefined;
@@ -284,65 +277,37 @@ function sendProjectMeta(): void {
     return;
   }
 
-  // Kick off a rootFolder fetch in parallel — when it resolves, send an
-  // updated PROJECT_META so the service worker has a fresh tree even if the
-  // user never opens the popup before pulling.
-  const send = (rootFolder?: unknown) => {
-    const message: ContentScriptMessage = {
-      type: 'PROJECT_META',
-      projectId,
-      projectName,
-      csrfToken: csrfToken || '',
-      userId,
-      rootFolder,
-    };
-
-    chrome.runtime.sendMessage(message, () => {
-      if (chrome.runtime.lastError) {
-        console.error('[Gitleaf] Failed to send project meta:', chrome.runtime.lastError);
-      } else {
-        console.log('[Gitleaf] Project meta sent:', projectId, rootFolder ? '(with tree)' : '');
-      }
-    });
+  const message: ContentScriptMessage = {
+    type: 'PROJECT_META',
+    projectId,
+    projectName,
+    csrfToken: csrfToken || '',
+    userId,
   };
-
-  // Send what we have immediately so other flows aren't blocked, then send
-  // again once we have the rootFolder.
-  send();
-  fetchProjectRootFolder()
-    .then((rootFolder) => {
-      if (rootFolder) {
-        send(rootFolder);
-      }
-    })
-    .catch((error) => {
-      console.warn('[Gitleaf] Could not fetch initial Overleaf project tree:', error);
-    });
+  chrome.runtime.sendMessage(message).catch(error => {
+    console.warn('[Gitleaf] Failed to send project metadata:', error);
+  });
 }
 
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
-  if (!message || typeof message !== 'object' || (message as { type?: string }).type !== 'GET_PROJECT_META') {
+  if (!message || typeof message !== 'object' || !('type' in message) || message.type !== 'GET_PROJECT_META') {
     return;
   }
 
+  const meta = {
+    projectId: extractProjectId(window.location.href),
+    projectName: extractProjectName(),
+    csrfToken: extractCSRFToken() || '',
+    userId: extractMetaContent('ol-user_id') || undefined,
+  };
+  // The tree can require a socket handshake. Only a confirmed pull needs it.
+  if (!('includeTree' in message) || !message.includeTree) {
+    sendResponse(meta);
+    return;
+  }
   fetchProjectRootFolder()
-    .then((rootFolder) => {
-      sendResponse({
-        projectId: extractProjectId(),
-        projectName: extractProjectName(),
-        csrfToken: extractCSRFToken() || '',
-        userId: extractMetaContent('ol-user_id') || undefined,
-        rootFolder,
-      });
-    })
-    .catch(() => {
-      sendResponse({
-        projectId: extractProjectId(),
-        projectName: extractProjectName(),
-        csrfToken: extractCSRFToken() || '',
-        userId: extractMetaContent('ol-user_id') || undefined,
-      });
-    });
+    .then(rootFolder => sendResponse({ ...meta, rootFolder }))
+    .catch(() => sendResponse(meta));
   return true;
 });
 
@@ -350,9 +315,9 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
 sendProjectMeta();
 
 // Re-send if the page changes (e.g., user navigates between projects in same tab)
-let lastProjectId = extractProjectId();
+let lastProjectId = extractProjectId(window.location.href);
 const observer = new MutationObserver(() => {
-  const currentProjectId = extractProjectId();
+  const currentProjectId = extractProjectId(window.location.href);
   if (currentProjectId && currentProjectId !== lastProjectId) {
     lastProjectId = currentProjectId;
     sendProjectMeta();

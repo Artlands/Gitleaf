@@ -168,3 +168,33 @@ describe('GitHub client', () => {
     );
   });
 });
+
+it('skips excluded blobs before download and accepts zero-byte files', async () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).includes('/git/trees/')) {
+      return jsonResponse({
+        tree: [
+          { type: 'blob', path: 'tex/debug.log', sha: 'debug', size: 5 },
+          { type: 'blob', path: 'tex/empty.tex', sha: 'empty', size: 0 },
+        ],
+      });
+    }
+    return jsonResponse({ content: '', encoding: 'base64' });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const files = await getRepositoryFiles(
+      'token',
+      'alice',
+      'repo',
+      'main',
+      'tex',
+      (path) => !path.endsWith('.log')
+    );
+    expect(Object.keys(files)).toEqual(['empty.tex']);
+    expect(files['empty.tex'].content.byteLength).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

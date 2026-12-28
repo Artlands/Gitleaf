@@ -3,7 +3,7 @@
  * Uses publicly available REST endpoints (same as Overleaf web UI)
  */
 
-import { unzip } from 'fflate';
+import { unzipSync } from 'fflate';
 import { computeSHA1 } from '@shared/hash';
 
 const OVERLEAF_BASE = 'https://www.overleaf.com';
@@ -12,10 +12,6 @@ export interface OverleafProjectMeta {
   id: string;
   name: string;
   csrfToken: string;
-}
-
-export interface OverleafFileTree {
-  [path: string]: Uint8Array;
 }
 
 export interface OverleafFileTreeWithHashes {
@@ -791,6 +787,14 @@ async function uploadFile(
     }
   }
 
+  if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
+    const result = await response.json() as { success?: boolean };
+    if (result?.success === false) throw new Error(`Overleaf rejected the upload of "${path}".`);
+  }
+  if (response.redirected || response.headers.get('content-type')?.includes('text/html')) {
+    throw new Error('Unexpected Overleaf response. Refresh the project and sign in again.');
+  }
+
   if (!response.ok && !primaryFolderId) {
     throw new Error(`Could not resolve Overleaf root folder for "${path}". Refresh the Overleaf tab and try again.`);
   }
@@ -821,7 +825,7 @@ async function deleteEntity(
     body: JSON.stringify({ _csrf: csrfToken }),
   });
 
-  if (!response.ok && response.status !== 404) {
+  if (!response.ok) {
     throw new Error(errorMessageFromResponse(response, `Failed to delete Overleaf ${entity.type} "${entity.path}"`));
   }
 }
@@ -853,36 +857,18 @@ export async function downloadProjectZip(projectId: string): Promise<Uint8Array>
 }
 
 /**
- * Extract files from a zip buffer
- */
-function extractZipFiles(zipBuffer: Uint8Array): Promise<OverleafFileTree> {
-  return new Promise((resolve, reject) => {
-    unzip(zipBuffer, (err, decompressed) => {
-      if (err) {
-        reject(new Error(`Failed to decompress zip: ${err.message}`));
-        return;
-      }
-
-      const fileTree: OverleafFileTree = {};
-
-      for (const [path, content] of Object.entries(decompressed)) {
-        if (!path.endsWith('/') && content instanceof Uint8Array) {
-          fileTree[path] = content;
-        }
-      }
-
-      resolve(fileTree);
-    });
-  });
-}
-
-/**
  * Get all files from an Overleaf project with SHA-1 hashes
  */
-export async function getProjectFiles(projectId: string): Promise<OverleafFileTreeWithHashes> {
+export async function getProjectFiles(
+  projectId: string,
+  includeFile: (path: string, size: number) => boolean = () => true
+): Promise<OverleafFileTreeWithHashes> {
   try {
     const zipBuffer = await downloadProjectZip(projectId);
-    const fileTree = await extractZipFiles(zipBuffer);
+    // Async unzip spawns nested workers for large entries, unavailable in a MV3 service worker.
+    const fileTree = unzipSync(zipBuffer, {
+      filter: ({ name, originalSize }) => !name.endsWith('/') && includeFile(name, originalSize),
+    });
 
     // Compute hashes
     const filesWithHashes: OverleafFileTreeWithHashes = {};
@@ -945,38 +931,14 @@ export function calculateProjectSize(files: OverleafFileTreeWithHashes): number 
   return Object.values(files).reduce((sum, file) => sum + file.content.length, 0);
 }
 
-/**
- * Filter files that are too large
- * GitHub has a 100 MB limit per blob
- */
-export function filterLargeFiles(
-  files: OverleafFileTreeWithHashes,
-  maxSizeBytes = 100 * 1024 * 1024
-): {
-  valid: OverleafFileTreeWithHashes;
-  skipped: string[];
-} {
-  const valid: OverleafFileTreeWithHashes = {};
-  const skipped: string[] = [];
-
-  for (const [path, file] of Object.entries(files)) {
-    if (file.content.length > maxSizeBytes) {
-      skipped.push(`${path} (${Math.round(file.content.length / 1024 / 1024)} MB)`);
-    } else {
-      valid[path] = file;
-    }
-  }
-
-  return { valid, skipped };
-}
-
 export async function applyProjectFiles(
   projectId: string,
   csrfToken: string,
   userId: string | undefined,
   rootFolder: unknown,
   files: Record<string, { content: Uint8Array }>,
-  deletedPaths: string[]
+  deletedPaths: string[],
+  snapshot?: OverleafFileTreeWithHashes
 ): Promise<ApplyProjectFilesResult> {
   if (!csrfToken) {
     const metadata = await getProjectMetadata(projectId);
@@ -987,15 +949,8 @@ export async function applyProjectFiles(
   }
 
   const tree = rootFolder ? treeFromRootFolder(rootFolder) : { entities: {} };
-  const existingFiles: OverleafFileTreeWithHashes = await getProjectFiles(projectId).catch(() => ({}));
-  const existingFolderPaths = new Set<string>();
-  for (const path of Object.keys(existingFiles)) {
-    let folderPath = dirname(path);
-    while (folderPath) {
-      existingFolderPaths.add(folderPath);
-      folderPath = dirname(folderPath);
-    }
-  }
+  const existingFiles: OverleafFileTreeWithHashes =
+    snapshot ?? (await getProjectFiles(projectId).catch(() => ({})));
   const result: ApplyProjectFilesResult = {
     added: [],
     modified: [],
@@ -1070,9 +1025,13 @@ export async function applyProjectFiles(
   };
 
   for (const path of deletedPaths) {
-    const existing = tree.entities[path];
-    if (!existing) {
-      continue;
+    if (snapshot && !snapshot[path]) continue;
+    const existing = await findEntityByPath(
+      projectId, path, tree, userId, csrfToken, rootFolder, refreshAndMergeTreeForced
+    );
+    if (!existing && !existingFiles[path]) continue;
+    if (!existing || existing.type === 'folder') {
+      throw new Error(`Could not resolve Overleaf file "${path}" for deletion. Refresh and retry.`);
     }
     await deleteEntity(projectId, existing, csrfToken);
     delete tree.entities[path];
@@ -1121,23 +1080,35 @@ export async function applyProjectFiles(
       return resolveRootFolderId();
     };
 
-    if (existing || pathExistsInZip) {
-      if (existing) {
-        await deleteEntity(projectId, existing, csrfToken);
+    const upload = (bytes: Uint8Array) =>
+      uploadFile(
+        projectId, path, bytes, useRootRelativePath ? undefined : parentFolderId,
+        csrfToken, tree.rootFolderId, { resolveFreshParentFolderId, resolveFreshRootFolderId }
+      );
+    if (existing) {
+      if (existing.type === 'folder' || (snapshot && !existingFile)) {
+        throw new Error(`Overleaf path "${path}" changed. Refresh and preview again.`);
       }
-      await uploadFile(projectId, path, file.content, useRootRelativePath ? undefined : parentFolderId, csrfToken, tree.rootFolderId, {
-        resolveFreshParentFolderId,
-        resolveFreshRootFolderId,
-      });
-      result.modified.push(path);
-      continue;
+      await deleteEntity(projectId, existing, csrfToken);
     }
 
-    await uploadFile(projectId, path, file.content, useRootRelativePath ? undefined : parentFolderId, csrfToken, tree.rootFolderId, {
-      resolveFreshParentFolderId,
-      resolveFreshRootFolderId,
-    });
-    result.added.push(path);
+    try {
+      await upload(file.content);
+    } catch (error) {
+      if (!existing || !existingFile) throw error;
+      // A replacement uses two requests. If the upload failed, restore the
+      // previous bytes only after verifying the path is still missing.
+      const reason = error instanceof Error ? error.message : 'Upload failed';
+      try {
+        const current = await getProjectFiles(projectId, name => name === path);
+        if (!current[path]) await upload(existingFile.content);
+      } catch {
+        throw new Error(`${reason}. Could not verify or restore "${path}". Check your backup.`);
+      }
+      throw new Error(`${reason}. Check "${path}" in Overleaf before retrying.`);
+    }
+    if (existing || pathExistsInZip) result.modified.push(path);
+    else result.added.push(path);
   }
 
   return result;

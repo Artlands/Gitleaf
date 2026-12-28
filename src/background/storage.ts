@@ -50,9 +50,19 @@ export async function getSyncManifests(): Promise<Record<string, SyncManifest>> 
 /**
  * Get sync manifest for a specific project
  */
-export async function getSyncManifest(projectId: string): Promise<SyncManifest | null> {
-  const manifests = await getSyncManifests();
-  return manifests[projectId] || null;
+export async function getSyncManifest(link: LinkConfig): Promise<SyncManifest | null> {
+  const manifest = (await getSyncManifests())[link.overleafProjectId];
+  const target = link.github;
+  if (
+    !manifest ||
+    manifest.github.owner !== target.owner ||
+    manifest.github.repo !== target.repo ||
+    manifest.github.branch !== target.branch ||
+    manifest.github.subPath !== target.subPath
+  ) {
+    return null;
+  }
+  return manifest;
 }
 
 /**
@@ -118,9 +128,9 @@ export async function removeLinkConfig(projectId: string): Promise<void> {
 /**
  * Get default GitHub branch setting (from sync storage)
  */
-export async function getDefaultBranch(): Promise<string> {
+export async function getDefaultBranch(): Promise<string | undefined> {
   const result = await chrome.storage.sync.get(STORAGE_KEYS.DEFAULT_BRANCH);
-  return result[STORAGE_KEYS.DEFAULT_BRANCH] || 'main';
+  return result[STORAGE_KEYS.DEFAULT_BRANCH]?.trim() || undefined;
 }
 
 /**

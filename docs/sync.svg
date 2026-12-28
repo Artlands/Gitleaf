@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="244" viewBox="0 0 920 244" fill="none">
+  <title>Sync a paper with a GitHub subfolder</title>
+  <defs>
+    <g id="file" stroke="#67817B" stroke-width="1.6" stroke-linejoin="round">
+      <path d="M1 1h9l5 5v13H1zM10 1v5h5"/>
+    </g>
+    <g id="arrow" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 0h106m-9-9 9 9-9 9"/>
+    </g>
+  </defs>
+  <rect width="920" height="244" rx="22" fill="#F0F7F4"/>
+  <g fill="white" stroke="#CFE2DA">
+    <rect x="32" y="30" width="306" height="184" rx="15"/>
+    <rect x="582" y="30" width="306" height="184" rx="15"/>
+    <path d="M32 92h306m244 0h306"/>
+  </g>
+  <g font-family="system-ui, sans-serif" font-size="21" font-weight="600" fill="#173632">
+    <text x="56" y="69">Overleaf</text>
+    <text x="606" y="69">GitHub</text>
+    <g text-anchor="middle" font-size="18">
+      <text x="460" y="76" fill="#007457">Push</text>
+      <text x="460" y="184">Pull</text>
+    </g>
+  </g>
+  <use href="#arrow" x="407" y="96" color="#007457"/>
+  <use href="#arrow" transform="translate(513 148) rotate(180)" color="#173632"/>
+  <use href="#file" x="56" y="114"/>
+  <use href="#file" x="56" y="159"/>
+  <use href="#file" x="606" y="114"/>
+  <use href="#file" x="606" y="159"/>
+  <g font-family="SFMono-Regular, Consolas, monospace" font-size="17" fill="#263E3A">
+    <text x="84" y="130">main.tex</text>
+    <text x="84" y="175">figures/plot.pdf</text>
+    <text x="634" y="130"><tspan fill="#007457" font-weight="bold">paper/</tspan>main.tex</text>
+    <text x="634" y="175"><tspan fill="#007457" font-weight="bold">paper/</tspan>figures/plot.pdf</text>
+  </g>
+</svg>

@@ -285,6 +285,7 @@ export async function getUserRepositories(token: string): Promise<GitHubReposito
     }
 
     repos.push(...pageRepos);
+    if (pageRepos.length < 100) break;
     page++;
   }
 
@@ -402,7 +403,8 @@ export async function getRepositoryFiles(
   owner: string,
   repo: string,
   branch: string,
-  subPath?: string
+  subPath?: string,
+  includeFile: (path: string, size: number) => boolean = () => true
 ): Promise<GitHubFileTreeWithHashes> {
   const tree = await getRepositoryTree(token, owner, repo, branch);
   if (tree.truncated) {
@@ -413,6 +415,7 @@ export async function getRepositoryFiles(
   const normalizedPrefix = prefix ? `${prefix}/` : '';
   const files: GitHubFileTreeWithHashes = {};
   let sawSubPath = !normalizedPrefix;
+  let sawBlob = false;
 
   for (const entry of tree.tree) {
     if (normalizedPrefix && (entry.path === prefix || entry.path.startsWith(normalizedPrefix))) {
@@ -431,12 +434,15 @@ export async function getRepositoryFiles(
       continue;
     }
 
+    sawBlob = true;
+    if (!includeFile(overleafPath, entry.size ?? 0)) continue;
     const blob = await getBlob(token, owner, repo, entry.sha);
-    if (!blob.content || blob.encoding !== 'base64') {
+    if (typeof blob.content !== 'string' || blob.encoding !== 'base64') {
       throw new Error(`Unsupported GitHub blob encoding for ${entry.path}`);
     }
 
     const content = base64ToBytes(blob.content);
+    if (entry.size === undefined && !includeFile(overleafPath, content.byteLength)) continue;
     files[overleafPath] = {
       content,
       hash: await computeSHA1(content),
@@ -448,7 +454,7 @@ export async function getRepositoryFiles(
     throw new Error(`GitHub subfolder "${prefix}" was not found in ${owner}/${repo}@${branch}.`);
   }
 
-  if (normalizedPrefix && Object.keys(files).length === 0) {
+  if (normalizedPrefix && !sawBlob) {
     throw new Error(`GitHub subfolder "${prefix}" does not contain any files to pull.`);
   }
 

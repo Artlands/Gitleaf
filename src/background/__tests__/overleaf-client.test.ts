@@ -1812,3 +1812,52 @@ describe('Overleaf client', () => {
     expect(body.get('relativePath')).toBe('sections/intro.tex');
     expect(body.get('name')).toBe('intro.tex');
   });
+
+describe('pull with a verified project snapshot', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const snapshot = { 'old.tex': { hash: 'old', content: new TextEncoder().encode('original') } };
+  const folder = { ...rootFolder(), docs: [{ name: 'old.tex', _id: 'old-id' }] };
+
+  it('resolves a deletion missing from cached metadata', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/join')) return jsonResponse({ project: { rootFolder: [folder] } });
+      return jsonResponse({ success: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await applyProjectFiles('abc', 'csrf', 'user', rootFolder(), {}, ['old.tex'], snapshot);
+    expect(result.deleted).toEqual(['old.tex']);
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/doc/old-id'),
+      expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  it('stops if a file is present but cannot be resolved for deletion', async () => {
+    mockOverleafFetch();
+    await expect(applyProjectFiles('abc', 'csrf', 'user', rootFolder(), {}, ['old.tex'], snapshot))
+      .rejects.toThrow('Could not resolve Overleaf file');
+  });
+
+  it('rejects a failed upload even when Overleaf responds with HTTP 200', async () => {
+    vi.stubGlobal('fetch', async () => jsonResponse({ success: false }));
+    const files = { 'new.tex': { content: new Uint8Array() } };
+    await expect(applyProjectFiles('abc', 'csrf', 'user', folder, files, [], {}))
+      .rejects.toThrow('Overleaf rejected the upload');
+  });
+
+  it('restores the original bytes when a replacement fails and the path is missing', async () => {
+    const uploads: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/download/zip')) return new Response(new Uint8Array(zipSync({})));
+      if (String(input).includes('/upload')) {
+        const blob = (init?.body as FormData).get('qqfile') as Blob;
+        uploads.push(await blob.text());
+        if (uploads.length === 1) return new Response(null, { status: 500, statusText: 'Upload failed' });
+      }
+      return jsonResponse({ success: true });
+    });
+    const replacement = { 'old.tex': { content: new TextEncoder().encode('replacement') } };
+    await expect(applyProjectFiles('abc', 'csrf', 'user', folder, replacement, [], snapshot))
+      .rejects.toThrow('Upload failed');
+    expect(uploads).toEqual(['replacement', 'original']);
+  });
+});

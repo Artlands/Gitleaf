@@ -1,12 +1,8 @@
-/**
- * Sync engine for Gitleaf
- * Phase 1: Push only
- * Phase 3+: Bidirectional with three-way diff
- */
-
-import { SyncManifest } from '@shared/types';
+import { SyncManifest, SyncPreview, LinkConfig, ProjectFileTree } from '@shared/types';
 import { OverleafFileTreeWithHashes } from './overleaf-client';
-import { hashesEqual } from '@shared/hash';
+import { computeSHA1, hashesEqual } from '@shared/hash';
+
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 export interface PushChanges {
   added: Array<{ path: string; content: Uint8Array }>;
@@ -37,7 +33,10 @@ export function matchesIgnorePattern(path: string, pattern: string): boolean {
   }
 
   const escapePattern = (pattern: string): string =>
-    pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+    pattern
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '[^/]*')
+      .replace(/\?/g, '[^/]');
 
   if (normalizedPattern.endsWith('/')) {
     // Directory pattern: match the directory at any depth, like gitignore
@@ -62,6 +61,63 @@ export function filterIgnoredFiles(
   }
 
   return filtered;
+}
+
+// Keep excluded paths out of both sides of the comparison. Retain their
+// last synced hashes so removing an ignore rule does not reset their history.
+export function syncScope(patterns: string[], previous: SyncManifest | null) {
+  const excluded = new Set<string>();
+  const ignored = (path: string) => patterns.some((pattern) => matchesIgnorePattern(path, pattern));
+  const includeFile = (path: string, size: number) => {
+    if (size > MAX_FILE_BYTES || ignored(path)) {
+      excluded.add(path);
+      return false;
+    }
+    return true;
+  };
+  const retained: SyncManifest['files'] = {};
+  function comparisonManifest() {
+    if (!previous) return null;
+    const files: SyncManifest['files'] = {};
+    for (const [path, entry] of Object.entries(previous.files)) {
+      if (excluded.has(path) || ignored(path)) retained[path] = entry;
+      else files[path] = entry;
+    }
+    return { ...previous, files };
+  }
+  return { includeFile, comparisonManifest, retained };
+}
+
+// Bind confirmation to the source bytes, target, and baseline. Sorting makes
+// the revision independent of ZIP and GitHub tree enumeration order.
+export async function buildPreview(
+  direction: 'push' | 'pull',
+  link: LinkConfig,
+  manifest: SyncManifest | null,
+  changes: PushChanges,
+  source: ProjectFileTree,
+  destination: string | ProjectFileTree
+): Promise<SyncPreview> {
+  const validation = validateChangesForPush(changes);
+  if (!validation.valid) throw new Error(validation.errors.join(', '));
+  const added = changes.added.map((file) => file.path).sort();
+  const modified = changes.modified.map((file) => file.path).sort();
+  const deleted = [...changes.deleted].sort();
+  const paths = [...added, ...modified, ...deleted];
+  const revision = await computeSHA1(
+    JSON.stringify([
+      direction,
+      link.overleafProjectId,
+      link.github,
+      manifest?.lastSync,
+      added,
+      modified,
+      deleted,
+      paths.map((path) => source[path]?.hash),
+      typeof destination === 'string' ? destination : paths.map((path) => destination[path]?.hash),
+    ])
+  );
+  return { added, modified, deleted, revision };
 }
 
 /**
@@ -154,12 +210,10 @@ export function detectPullChanges(
 
 /**
  * Validate that changes are safe to push
- * In Phase 1, we do basic validation
- * Phase 3 will add three-way diff conflict detection
  */
 export function validateChangesForPush(
   changes: PushChanges,
-  maxFileSize = 100 * 1024 * 1024
+  maxFileSize = MAX_FILE_BYTES
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = [];
 
@@ -172,7 +226,7 @@ export function validateChangesForPush(
     }
   }
 
-  // In Phase 1, we don't have binary detection, so just warn about common binary extensions
+  // Warn about large binary uploads without blocking them.
   const binaryExtensions = ['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.zip', '.tar', '.gz'];
   for (const file of [...changes.added, ...changes.modified]) {
     const hasBinaryExt = binaryExtensions.some((ext) => file.path.endsWith(ext));

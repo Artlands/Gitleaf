@@ -5,6 +5,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PopupMessage, ServiceWorkerResponse, LinkConfig, SyncPreview } from '@shared/types';
+import { extractProjectId } from '@shared/project';
+import { getDefaultBranch } from '@background/storage';
 import './popup.css';
 
 /* =============================================
@@ -30,12 +32,6 @@ interface ActiveOverleafTab {
 /* =============================================
    SVG Icons
    ============================================= */
-
-const LeafIcon = () => (
-  <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-    <path d="M17 8C8 10 5.9 16.17 3.82 21.34L5.71 22l1-2.3A4.49 4.49 0 008 20c4 0 6-2 9-7 0 0-3 1-5 1s-4-1-4-1 1-2 4-2 8-1 8-1-1 4-3 6z"/>
-  </svg>
-);
 
 const GitHubIcon = () => (
   <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="currentColor">
@@ -102,14 +98,32 @@ const SyncIcon = () => (
    Helpers
    ============================================= */
 
-function extractProjectId(url?: string): string | null {
-  const match = url?.match(/\/project\/([a-f0-9]+)/i);
-  return match ? match[1] : null;
-}
-
 function extractProjectName(title?: string): string {
   const match = title?.match(/^(.+?)\s*-\s*(?:Online LaTeX Editor\s+)?Overleaf/i);
   return match ? match[1] : 'Untitled Project';
+}
+
+async function readProjectTab(expectedId?: string, includeTree = false): Promise<ActiveOverleafTab> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const projectId = extractProjectId(tab?.url);
+  if (!tab?.id || !tab.url || !projectId) {
+    throw new Error('Open an Overleaf project tab to use Gitleaf.');
+  }
+  const meta: Partial<ActiveOverleafTab> | undefined = await chrome.tabs
+    .sendMessage(tab.id, { type: 'GET_PROJECT_META', includeTree })
+    .catch(() => undefined);
+  if ((expectedId && projectId !== expectedId) || (meta?.projectId && meta.projectId !== projectId)) {
+    throw new Error('The active project changed. Reopen Gitleaf to continue.');
+  }
+  return {
+    tabId: tab.id,
+    tabUrl: tab.url,
+    projectId,
+    projectName: meta?.projectName || extractProjectName(tab.title),
+    csrfToken: meta?.csrfToken,
+    userId: meta?.userId,
+    rootFolder: meta?.rootFolder,
+  };
 }
 
 function formatRelativeTime(isoString: string): string {
@@ -147,9 +161,7 @@ interface PopupShellProps {
 const PopupShell: React.FC<PopupShellProps> = ({ githubLabel, children, onToggleDarkMode, isDark }) => (
   <div className="popup-container">
     <header className="header">
-      <div className="brand-icon">
-        <LeafIcon />
-      </div>
+      <img className="brand-icon" src="/assets/gitleaf.svg" alt="" />
       <div className="brand-copy">
         <h1>Gitleaf</h1>
         <p>{githubLabel || 'Overleaf ↔ GitHub sync'}</p>
@@ -248,34 +260,7 @@ export const Popup: React.FC = () => {
     setError(null);
 
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      const projectId = extractProjectId(tab?.url);
-
-      if (!tab?.id || !tab.url || !projectId) {
-        setError('Open an Overleaf project tab to use Gitleaf.');
-        setLoading(false);
-        return;
-      }
-
-      const tabInfo: ActiveOverleafTab = {
-        tabId: tab.id,
-        tabUrl: tab.url,
-        projectId,
-        projectName: extractProjectName(tab.title),
-      };
-
-      try {
-        const contentMeta = (await chrome.tabs.sendMessage(tab.id, {
-          type: 'GET_PROJECT_META',
-        })) as Partial<ActiveOverleafTab> | undefined;
-        if (contentMeta?.projectId) tabInfo.projectId = contentMeta.projectId;
-        if (contentMeta?.projectName) tabInfo.projectName = contentMeta.projectName;
-        if (contentMeta?.csrfToken) tabInfo.csrfToken = contentMeta.csrfToken;
-        if (contentMeta?.userId) tabInfo.userId = contentMeta.userId;
-        if (contentMeta?.rootFolder) tabInfo.rootFolder = contentMeta.rootFolder;
-      } catch {
-        // Background can still fall back to stored metadata
-      }
+      const tabInfo = await readProjectTab();
       setActiveTab(tabInfo);
 
       const authMessage: PopupMessage = { type: 'GET_AUTH_STATUS' };
@@ -286,7 +271,7 @@ export const Popup: React.FC = () => {
         setGithubLogin(authData.login || null);
       }
 
-      const message: PopupMessage = { type: 'GET_LINK_STATUS', payload: tabInfo as unknown as Record<string, unknown> };
+      const message: PopupMessage = { type: 'GET_LINK_STATUS', payload: { ...tabInfo } };
       const response = await chrome.runtime.sendMessage(message) as ServiceWorkerResponse;
 
       if (response.success) {
@@ -304,30 +289,6 @@ export const Popup: React.FC = () => {
   useEffect(() => {
     checkLinkStatus();
   }, [checkLinkStatus]);
-
-  const refreshActiveTabMeta = useCallback(async (): Promise<ActiveOverleafTab | null> => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const projectId = extractProjectId(tab?.url);
-    if (!tab?.id || !tab.url || !projectId) return activeTab;
-
-    const tabInfo: ActiveOverleafTab = {
-      tabId: tab.id, tabUrl: tab.url, projectId,
-      projectName: extractProjectName(tab.title),
-    };
-
-    try {
-      const contentMeta = (await chrome.tabs.sendMessage(tab.id, { type: 'GET_PROJECT_META' })) as
-        Partial<ActiveOverleafTab> | undefined;
-      if (contentMeta?.projectId) tabInfo.projectId = contentMeta.projectId;
-      if (contentMeta?.projectName) tabInfo.projectName = contentMeta.projectName;
-      if (contentMeta?.csrfToken) tabInfo.csrfToken = contentMeta.csrfToken;
-      if (contentMeta?.userId) tabInfo.userId = contentMeta.userId;
-      if (contentMeta?.rootFolder) tabInfo.rootFolder = contentMeta.rootFolder;
-    } catch { /* ignore */ }
-
-    setActiveTab(tabInfo);
-    return tabInfo;
-  }, [activeTab]);
 
   const saveToken = async () => {
     setSyncing('token');
@@ -350,45 +311,22 @@ export const Popup: React.FC = () => {
     }
   };
 
-  const handlePush = async () => {
+  const previewSync = async (direction: 'push' | 'pull') => {
     if (!linkStatus?.linked) { setError('Project must be linked first'); return; }
-    setPreviewLoading('push');
+    setPreviewLoading(direction);
     setError(null);
     try {
+      const freshTab = await readProjectTab(activeTab?.projectId);
       const message: PopupMessage = {
-        type: 'PREVIEW_PUSH',
-        payload: activeTab as unknown as Record<string, unknown>,
+        type: direction === 'push' ? 'PREVIEW_PUSH' : 'PREVIEW_PULL',
+        payload: { ...freshTab },
       };
       const response = await chrome.runtime.sendMessage(message) as ServiceWorkerResponse;
       if (response.success) {
         const data = response.data as { preview: SyncPreview };
-        setPendingPreview({ direction: 'push', preview: data.preview });
+        setPendingPreview({ direction, preview: data.preview });
       } else {
-        setError(response.error || 'Could not preview push');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connection error');
-    } finally {
-      setPreviewLoading(null);
-    }
-  };
-
-  const handlePull = async () => {
-    if (!linkStatus?.linked) { setError('Project must be linked first'); return; }
-    setPreviewLoading('pull');
-    setError(null);
-    try {
-      const freshTab = await refreshActiveTabMeta();
-      const message: PopupMessage = {
-        type: 'PREVIEW_PULL',
-        payload: freshTab as unknown as Record<string, unknown>,
-      };
-      const response = await chrome.runtime.sendMessage(message) as ServiceWorkerResponse;
-      if (response.success) {
-        const data = response.data as { preview: SyncPreview };
-        setPendingPreview({ direction: 'pull', preview: data.preview });
-      } else {
-        setError(response.error || 'Could not preview pull');
+        setError(response.error || `Could not preview ${direction}`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connection error');
@@ -403,14 +341,13 @@ export const Popup: React.FC = () => {
     setSyncing(direction);
     setError(null);
     try {
-      const freshTab = direction === 'pull' ? await refreshActiveTabMeta() : activeTab;
+      const freshTab = await readProjectTab(activeTab?.projectId, direction === 'pull');
       const message: PopupMessage = {
         type: direction === 'push' ? 'PUSH' : 'PULL',
-        payload: freshTab as unknown as Record<string, unknown>,
+        payload: { ...freshTab, revision: pendingPreview.preview.revision },
       };
       const response = await chrome.runtime.sendMessage(message) as ServiceWorkerResponse;
       if (response.success) {
-        setPendingPreview(null);
         await checkLinkStatus();
       } else {
         setError(response.error || `${direction} failed`);
@@ -418,6 +355,7 @@ export const Popup: React.FC = () => {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connection error');
     } finally {
+      setPendingPreview(null);
       setSyncing(null);
     }
   };
@@ -464,7 +402,7 @@ export const Popup: React.FC = () => {
     );
   }
 
-  if (!linkStatus?.linked) {
+  if (!authenticated || !linkStatus?.linked) {
     return (
       <PopupShell githubLabel={githubLabel} onToggleDarkMode={() => setIsDark(d => !d)} isDark={isDark}>
         {error && (
@@ -488,7 +426,7 @@ export const Popup: React.FC = () => {
                 <span className="eyebrow">Overleaf project</span>
                 <h2>{activeTab?.projectName || 'Current project'}</h2>
               </div>
-              <span className="pill pill--default">Not linked</span>
+              <span className="pill pill--default">{linkStatus?.linked ? 'Disconnected' : 'Not linked'}</span>
             </div>
 
             <div className="action-panel panel">
@@ -616,7 +554,7 @@ export const Popup: React.FC = () => {
           <div className="action-panel panel">
             <div className="button-group">
               <button
-                onClick={handlePush}
+                onClick={() => previewSync('push')}
                 disabled={syncing !== null || previewLoading !== null}
                 className="btn btn-primary"
                 title="Preview and push Overleaf changes to GitHub"
@@ -625,7 +563,7 @@ export const Popup: React.FC = () => {
                 {previewLoading === 'push' ? 'Checking...' : syncing === 'push' ? 'Pushing...' : 'Push'}
               </button>
               <button
-                onClick={handlePull}
+                onClick={() => previewSync('pull')}
                 disabled={syncing !== null || previewLoading !== null}
                 className="btn btn-secondary"
                 title="Preview and pull GitHub changes to Overleaf"
@@ -676,8 +614,8 @@ const SyncPreviewPanel: React.FC<SyncPreviewPanelProps> = ({
       : 'Apply these changes from GitHub to Overleaf?';
   const subline =
     direction === 'push'
-      ? 'Files will be committed to the linked branch.'
-      : 'Files will be written to your Overleaf project. Deletions cannot be undone.';
+      ? 'This commit can overwrite files with the same names on the linked branch.'
+      : 'Files with the same names in Overleaf can be overwritten. Back up your project first.';
 
   return (
     <>
@@ -757,10 +695,12 @@ interface LinkFormProps {
 const LinkForm: React.FC<LinkFormProps> = ({ onLink, onCancel, loading }) => {
   const [owner, setOwner] = useState('');
   const [repo, setRepo] = useState('');
-  const [branch, setBranch] = useState('main');
+  const [preferredBranch, setPreferredBranch] = useState<string>();
+  const [branch, setBranch] = useState('');
   const [subPath, setSubPath] = useState('');
   const [repos, setRepos] = useState<Array<{ full_name: string; default_branch: string }>>([]);
-  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [loadingRepos, setLoadingRepos] = useState(true);
+  const [repoError, setRepoError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -771,13 +711,16 @@ const LinkForm: React.FC<LinkFormProps> = ({ onLink, onCancel, loading }) => {
     setLoadingRepos(true);
     const message: PopupMessage = { type: 'GET_GITHUB_REPOS' };
     try {
-      const response = await chrome.runtime.sendMessage(message) as ServiceWorkerResponse;
-      if (response.success) {
-        const reposData = response.data as { repos: Array<{ full_name: string; default_branch: string }> };
-        setRepos(reposData.repos);
-      }
+      const [response, preferred] = await Promise.all([
+        chrome.runtime.sendMessage(message) as Promise<ServiceWorkerResponse>,
+        getDefaultBranch(),
+      ]);
+      setPreferredBranch(preferred);
+      if (!response.success) throw new Error(response.error || 'Could not load repositories.');
+      const reposData = response.data as { repos: Array<{ full_name: string; default_branch: string }> };
+      setRepos(reposData.repos);
     } catch (err) {
-      console.error('Failed to load repositories:', err);
+      setRepoError(err instanceof Error ? err.message : 'Could not load repositories.');
     } finally {
       setLoadingRepos(false);
     }
@@ -800,11 +743,11 @@ const LinkForm: React.FC<LinkFormProps> = ({ onLink, onCancel, loading }) => {
     setOwner(o);
     setRepo(r);
     const selectedRepo = repos.find(rp => rp.full_name === fullName);
-    if (selectedRepo) setBranch(selectedRepo.default_branch);
+    if (selectedRepo) setBranch(preferredBranch || selectedRepo.default_branch);
   };
 
   const handleSubmit = async () => {
-    if (!owner || !repo) return;
+    if (!owner || !repo || !branch.trim()) return;
     await onLink(owner, repo, branch, subPath);
   };
 
@@ -845,9 +788,17 @@ const LinkForm: React.FC<LinkFormProps> = ({ onLink, onCancel, loading }) => {
               className="form-control repo-search-input"
               placeholder="Search repositories..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                if (!`${owner}/${repo}`.toLowerCase().includes(e.target.value.toLowerCase())) {
+                  setOwner('');
+                  setRepo('');
+                  setBranch('');
+                }
+              }}
             />
           </div>
+          {repoError && <p role="alert" className="error-banner">{repoError}</p>}
           <select
             id="repository"
             value={owner && repo ? `${owner}/${repo}` : ''}
@@ -899,7 +850,7 @@ const LinkForm: React.FC<LinkFormProps> = ({ onLink, onCancel, loading }) => {
       <div className="action-panel panel">
         <div className="button-group">
           <button onClick={onCancel} disabled={loading} className="btn btn-secondary">Cancel</button>
-          <button onClick={handleSubmit} disabled={loading || !owner || !repo} className="btn btn-primary">
+          <button onClick={handleSubmit} disabled={loading || !owner || !repo || !branch.trim()} className="btn btn-primary">
             {loading ? 'Linking...' : 'Link Project'}
           </button>
         </div>

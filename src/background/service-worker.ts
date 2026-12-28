@@ -3,7 +3,14 @@
  * Orchestrates sync operations and handles messaging
  */
 
-import { ContentScriptMessage, PopupMessage, ServiceWorkerResponse, LinkConfig } from '@shared/types';
+import {
+  ContentScriptMessage,
+  PopupMessage,
+  ServiceWorkerResponse,
+  LinkConfig,
+  SyncPreview,
+} from '@shared/types';
+import { extractProjectId } from '@shared/project';
 import * as Storage from './storage';
 import * as OverleafClient from './overleaf-client';
 import * as GitHubClient from './github-client';
@@ -20,7 +27,10 @@ interface ProjectMeta {
 // In-memory store for the current tab's project metadata
 const currentProjectMeta: Map<number, ProjectMeta> = new Map();
 
-function getMessageTabId(sender: chrome.runtime.MessageSender, payload?: Record<string, unknown>): number {
+function getMessageTabId(
+  sender: chrome.runtime.MessageSender,
+  payload?: Record<string, unknown>
+): number {
   const payloadTabId = payload?.tabId;
   if (typeof payloadTabId === 'number') {
     return payloadTabId;
@@ -28,26 +38,17 @@ function getMessageTabId(sender: chrome.runtime.MessageSender, payload?: Record<
   return sender.tab?.id || 0;
 }
 
-function extractProjectIdFromUrl(url?: string): string | null {
-  if (!url) {
-    return null;
-  }
-  const match = url.match(/\/project\/([a-f0-9]+)/i);
-  return match ? match[1] : null;
-}
-
 function getProjectMeta(tabId: number, payload?: Record<string, unknown>): ProjectMeta | null {
-  const stored = currentProjectMeta.get(tabId);
+  const cached = currentProjectMeta.get(tabId);
 
-  // Always prefer freshly fetched values from the payload (the popup actively
-  // re-fetches the rootFolder, csrfToken, etc. each time it opens), and only
-  // fall back to whatever was stored from the initial PROJECT_META broadcast.
+  // Never reuse credentials or metadata across projects in the same tab.
   const payloadProjectId =
     typeof payload?.projectId === 'string'
       ? payload.projectId
-      : extractProjectIdFromUrl(typeof payload?.tabUrl === 'string' ? payload.tabUrl : undefined);
+      : extractProjectId(typeof payload?.tabUrl === 'string' ? payload.tabUrl : undefined);
 
-  const projectId = payloadProjectId || stored?.projectId;
+  const projectId = payloadProjectId || cached?.projectId;
+  const stored = cached?.projectId === projectId ? cached : undefined;
   if (!projectId) {
     return null;
   }
@@ -57,19 +58,17 @@ function getProjectMeta(tabId: number, payload?: Record<string, unknown>): Proje
   const payloadCsrfToken =
     typeof payload?.csrfToken === 'string' && payload.csrfToken ? payload.csrfToken : undefined;
   const payloadUserId = typeof payload?.userId === 'string' ? payload.userId : undefined;
-  const payloadRootFolder = payload?.rootFolder;
 
   const merged: ProjectMeta = {
     projectId,
     projectName: payloadProjectName || stored?.projectName || 'Untitled Project',
     csrfToken: payloadCsrfToken || stored?.csrfToken || '',
     userId: payloadUserId || stored?.userId,
-    rootFolder: payloadRootFolder ?? stored?.rootFolder,
+    rootFolder: payload?.rootFolder,
   };
 
-  // Persist the merged meta so subsequent calls (e.g., when invoked from the
-  // content script without a payload) can still see the fresh data.
-  currentProjectMeta.set(tabId, merged);
+  // Folder IDs are short-lived. Use them only for the operation that requested them.
+  currentProjectMeta.set(tabId, { ...merged, rootFolder: undefined });
 
   return merged;
 }
@@ -100,6 +99,10 @@ function mapBlobShasToOverleafPaths(
   return mapped;
 }
 
+// Content scripts only relay project metadata. Keep credentials in extension pages and the worker.
+void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+chrome.tabs.onRemoved.addListener((tabId) => currentProjectMeta.delete(tabId));
+
 /**
  * Handle messages from content scripts and popup
  */
@@ -109,53 +112,25 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   if (typedMessage.type === 'PROJECT_META') {
     const projectMeta = typedMessage as ContentScriptMessage;
     if (sender.tab?.id) {
-      const existing = currentProjectMeta.get(sender.tab.id);
-      // Merge with any existing stored meta so that fields not provided by the
-      // content script (e.g., an older PROJECT_META broadcast that lacks
-      // rootFolder) don't clobber freshly fetched values from the popup.
-      currentProjectMeta.set(sender.tab.id, {
-        projectId: projectMeta.projectId || existing?.projectId || '',
-        projectName: projectMeta.projectName || existing?.projectName || 'Untitled Project',
-        csrfToken: projectMeta.csrfToken || existing?.csrfToken || '',
-        userId: projectMeta.userId || existing?.userId,
-        rootFolder: projectMeta.rootFolder ?? existing?.rootFolder,
-      });
+      getProjectMeta(sender.tab.id, { ...projectMeta });
     }
     sendResponse({ success: true });
     return;
   }
 
   if (typedMessage.type === 'GET_LINK_STATUS') {
-    handleGetLinkStatus(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then((response) => {
-      sendResponse(response);
-    });
-    return true; // Async
-  }
-
-  if (typedMessage.type === 'PUSH') {
-    handlePush(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then((response) => {
-      sendResponse(response);
-    });
-    return true; // Async
-  }
-
-  if (typedMessage.type === 'PULL') {
-    handlePull(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then((response) => {
-      sendResponse(response);
-    });
-    return true;
-  }
-
-  if (typedMessage.type === 'PREVIEW_PUSH') {
-    handlePreviewPush(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then(
-      (response) => sendResponse(response)
+    handleGetLinkStatus(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then(
+      (response) => {
+        sendResponse(response);
+      }
     );
-    return true;
+    return true; // Async
   }
 
-  if (typedMessage.type === 'PREVIEW_PULL') {
-    handlePreviewPull(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then(
-      (response) => sendResponse(response)
+  const { type } = typedMessage;
+  if (type === 'PUSH' || type === 'PULL' || type === 'PREVIEW_PUSH' || type === 'PREVIEW_PULL') {
+    handleSync(type, getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then(
+      sendResponse
     );
     return true;
   }
@@ -169,9 +144,11 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   }
 
   if (typedMessage.type === 'LINK_GITHUB') {
-    handleLinkGitHub(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then((response) => {
-      sendResponse(response);
-    });
+    handleLinkGitHub(getMessageTabId(sender, typedMessage.payload), typedMessage.payload).then(
+      (response) => {
+        sendResponse(response);
+      }
+    );
     return true; // Async
   }
 
@@ -217,7 +194,7 @@ async function handleGetLinkStatus(
       return { success: true, data: { linked: false } };
     }
 
-    const manifest = await Storage.getSyncManifest(projectMeta.projectId);
+    const manifest = await Storage.getSyncManifest(linkConfig);
 
     return {
       success: true,
@@ -235,378 +212,141 @@ async function handleGetLinkStatus(
   }
 }
 
-/**
- * Handle PUSH message
- */
-async function handlePush(
+async function handleSync(
+  type: 'PUSH' | 'PULL' | 'PREVIEW_PUSH' | 'PREVIEW_PULL',
   tabId: number,
   payload?: Record<string, unknown>
 ): Promise<ServiceWorkerResponse> {
   try {
-    const projectMeta = getProjectMeta(tabId, payload);
-    if (!projectMeta) {
-      return { success: false, error: 'No project found on this tab' };
-    }
+    const project = getProjectMeta(tabId, payload);
+    if (!project) return { success: false, error: 'No project found on this tab' };
+    const { projectId } = project;
+    const link = await Storage.getLinkConfig(projectId);
+    if (!link) return { success: false, error: 'Project is not linked to GitHub' };
+    const token = await Storage.getGitHubToken();
+    if (!token) return { success: false, error: 'Not authenticated with GitHub' };
 
-    // Check if linked
-    const linkConfig = await Storage.getLinkConfig(projectMeta.projectId);
-    if (!linkConfig) {
-      return { success: false, error: 'Project is not linked to GitHub' };
-    }
+    const { owner, repo, branch, subPath } = link.github;
+    const scope = SyncEngine.syncScope(
+      await Storage.getIgnorePatterns(),
+      await Storage.getSyncManifest(link)
+    );
+    const previewOnly = type === 'PREVIEW_PUSH' || type === 'PREVIEW_PULL';
+    const checkPreview = (preview: SyncPreview) => {
+      if (!preview.added.length && !preview.modified.length && !preview.deleted.length) {
+        throw new Error('No changes remain. Preview again before syncing.');
+      }
+      if (payload?.revision !== preview.revision) {
+        throw new Error('The files or linked destination changed. Preview again before syncing.');
+      }
+    };
 
-    // Get GitHub token
-    const githubToken = await Storage.getGitHubToken();
-    if (!githubToken) {
-      return { success: false, error: 'Not authenticated with GitHub' };
-    }
+    if (type === 'PREVIEW_PUSH' || type === 'PUSH') {
+      const files = await OverleafClient.getProjectFiles(projectId, scope.includeFile);
+      const manifest = scope.comparisonManifest();
+      const changes = SyncEngine.detectPushChanges(files, manifest);
+      const ref = await GitHubClient.getBranchRef(token.accessToken, owner, repo, branch);
+      const preview = await SyncEngine.buildPreview(
+        'push',
+        link,
+        manifest,
+        changes,
+        files,
+        ref.object.sha
+      );
+      if (previewOnly) return { success: true, data: { preview } };
+      checkPreview(preview);
 
-    // Get current files from Overleaf
-    console.log('[Gitleaf] Fetching project files from Overleaf...');
-    const currentFiles = await OverleafClient.getProjectFiles(projectMeta.projectId);
-    const ignorePatterns = await Storage.getIgnorePatterns();
-    const ignoredFilteredFiles = SyncEngine.filterIgnoredFiles(currentFiles, ignorePatterns);
+      const parent = await GitHubClient.getCommit(token.accessToken, owner, repo, ref.object.sha);
+      const result = await GitHubClient.pushFiles(
+        token.accessToken,
+        owner,
+        repo,
+        branch,
+        [...changes.added, ...changes.modified].map((file) => ({
+          path: mapToGitHubPath(file.path, subPath),
+          content: file.content,
+        })),
+        changes.deleted.map((path) => mapToGitHubPath(path, subPath)),
+        parent.tree.sha,
+        parent.sha,
+        SyncEngine.buildCommitMessage(changes).replace('{PROJECT_ID}', projectId)
+      );
 
-    // Check for large files
-    const { valid: validFiles, skipped } = OverleafClient.filterLargeFiles(ignoredFilteredFiles);
-    if (skipped.length > 0) {
-      console.warn('[Gitleaf] Skipped large files:', skipped);
-    }
-
-    // Get current manifest
-    const manifest = await Storage.getSyncManifest(projectMeta.projectId);
-
-    // Detect changes
-    console.log('[Gitleaf] Detecting changes...');
-    const changes = SyncEngine.detectPushChanges(validFiles, manifest);
-
-    // Validate changes
-    const validation = SyncEngine.validateChangesForPush(changes);
-    if (!validation.valid) {
-      return {
-        success: false,
-        error: `Invalid changes: ${validation.errors.join(', ')}`,
-      };
-    }
-
-    // If no changes, return early
-    if (
-      changes.added.length === 0 &&
-      changes.modified.length === 0 &&
-      changes.deleted.length === 0
-    ) {
-      console.log('[Gitleaf] No changes to push');
+      const existingShas = Object.fromEntries(
+        Object.entries(manifest?.files ?? {}).map(([path, entry]) => [path, entry.ghSha])
+      );
+      const next = SyncEngine.createManifestAfterPush(
+        projectId,
+        owner,
+        repo,
+        branch,
+        files,
+        { ...existingShas, ...mapBlobShasToOverleafPaths(result.blobShas, subPath) },
+        subPath
+      );
+      await Storage.setSyncManifest({ ...next, files: { ...scope.retained, ...next.files } });
       return {
         success: true,
         data: {
-          message: 'No changes to push',
-          changes: { added: 0, modified: 0, deleted: 0 },
+          message: 'Push successful',
+          changes: {
+            added: changes.added.length,
+            modified: changes.modified.length,
+            deleted: changes.deleted.length,
+          },
         },
       };
     }
 
-    // Build commit message
-    const commitMessage = SyncEngine.buildCommitMessage(changes).replace(
-      '{PROJECT_ID}',
-      projectMeta.projectId
+    const files = await GitHubClient.getRepositoryFiles(
+      token.accessToken,
+      owner,
+      repo,
+      branch,
+      subPath,
+      scope.includeFile
     );
+    const manifest = scope.comparisonManifest();
+    const changes = SyncEngine.detectPullChanges(files, manifest);
+    const affected = new Set([
+      ...changes.added.map((file) => file.path),
+      ...changes.modified.map((file) => file.path),
+      ...changes.deleted,
+    ]);
+    const snapshot = affected.size
+      ? await OverleafClient.getProjectFiles(projectId, (path) => affected.has(path))
+      : {};
+    const preview = await SyncEngine.buildPreview('pull', link, manifest, changes, files, snapshot);
+    if (previewOnly) return { success: true, data: { preview } };
+    checkPreview(preview);
 
-    // Fetch repository branch and commit so the new commit is based on the current tree.
-    console.log('[Gitleaf] Fetching GitHub repository info...');
-    const branchRef = await GitHubClient.getBranchRef(
-      githubToken.accessToken,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch
+    const result = await OverleafClient.applyProjectFiles(
+      projectId,
+      project.csrfToken,
+      project.userId,
+      project.rootFolder,
+      Object.fromEntries(
+        [...changes.added, ...changes.modified].map(({ path, content }) => [path, { content }])
+      ),
+      changes.deleted,
+      snapshot
     );
-    const parentCommit = await GitHubClient.getCommit(
-      githubToken.accessToken,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      branchRef.object.sha
-    );
-
-    const subPath = normalizeSubPath(linkConfig.github.subPath);
-    const filesToPush = [...changes.added, ...changes.modified].map((file) => ({
-      path: mapToGitHubPath(file.path, subPath),
-      content: file.content,
-    }));
-    const deletedPaths = changes.deleted.map((path) => mapToGitHubPath(path, subPath));
-
-    // Push files to GitHub
-    console.log('[Gitleaf] Pushing files to GitHub...');
-    const pushResult = await GitHubClient.pushFiles(
-      githubToken.accessToken,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch,
-      filesToPush,
-      deletedPaths,
-      parentCommit.tree.sha,
-      parentCommit.sha,
-      commitMessage
-    );
-
-    console.log('[Gitleaf] Push successful!');
-
-    const pushedBlobShas = mapBlobShasToOverleafPaths(pushResult.blobShas, subPath);
-    const existingBlobShas: Record<string, string> = {};
-    for (const [path, entry] of Object.entries(manifest?.files || {})) {
-      existingBlobShas[path] = entry.ghSha;
-    }
-
-    const nextManifest = SyncEngine.createManifestAfterPush(
-      projectMeta.projectId,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch,
-      validFiles,
-      { ...existingBlobShas, ...pushedBlobShas },
-      subPath
-    );
-    await Storage.setSyncManifest(nextManifest);
-
-    return {
-      success: true,
-      data: {
-        message: 'Push successful',
-        changes: {
-          added: changes.added.length,
-          modified: changes.modified.length,
-          deleted: changes.deleted.length,
-        },
-      },
-    };
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Unknown error during push';
-    console.error('[Gitleaf] Push failed:', errorMsg);
-    return {
-      success: false,
-      error: errorMsg,
-    };
-  }
-}
-
-async function handlePull(
-  tabId: number,
-  payload?: Record<string, unknown>
-): Promise<ServiceWorkerResponse> {
-  try {
-    const projectMeta = getProjectMeta(tabId, payload);
-    if (!projectMeta) {
-      return { success: false, error: 'No project found on this tab' };
-    }
-
-    const linkConfig = await Storage.getLinkConfig(projectMeta.projectId);
-    if (!linkConfig) {
-      return { success: false, error: 'Project is not linked to GitHub' };
-    }
-
-    const githubToken = await Storage.getGitHubToken();
-    if (!githubToken) {
-      return { success: false, error: 'Not authenticated with GitHub' };
-    }
-
-    console.log('[Gitleaf] Fetching GitHub files...');
-    const remoteFiles = await GitHubClient.getRepositoryFiles(
-      githubToken.accessToken,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch,
-      normalizeSubPath(linkConfig.github.subPath)
-    );
-    const ignorePatterns = await Storage.getIgnorePatterns();
-    const filteredRemoteFiles: GitHubClient.GitHubFileTreeWithHashes = {};
-    for (const [path, file] of Object.entries(remoteFiles)) {
-      if (!ignorePatterns.some((pattern) => SyncEngine.matchesIgnorePattern(path, pattern))) {
-        filteredRemoteFiles[path] = file;
-      }
-    }
-
-    const validRemoteFiles: GitHubClient.GitHubFileTreeWithHashes = {};
-    const skippedRemoteFiles: string[] = [];
-    for (const [path, file] of Object.entries(filteredRemoteFiles)) {
-      if (file.content.length > 100 * 1024 * 1024) {
-        skippedRemoteFiles.push(`${path} (${Math.round(file.content.length / 1024 / 1024)} MB)`);
-      } else {
-        validRemoteFiles[path] = file;
-      }
-    }
-    if (skippedRemoteFiles.length > 0) {
-      console.warn('[Gitleaf] Skipped large files:', skippedRemoteFiles);
-    }
-
-    const manifest = await Storage.getSyncManifest(projectMeta.projectId);
-    // Apply exactly the change set shown in the PREVIEW_PULL dialog.
-    const changes = SyncEngine.detectPullChanges(validRemoteFiles, manifest);
-    const validation = SyncEngine.validateChangesForPull(changes);
-    if (!validation.valid) {
-      return {
-        success: false,
-        error: `Invalid changes: ${validation.errors.join(', ')}`,
-      };
-    }
-
-    if (
-      changes.added.length === 0 &&
-      changes.modified.length === 0 &&
-      changes.deleted.length === 0
-    ) {
-      return {
-        success: true,
-        data: {
-          message: 'No changes to pull',
-          changes: { added: 0, modified: 0, deleted: 0 },
-        },
-      };
-    }
-
-    const filesToApply: Record<string, { content: Uint8Array }> = {};
-    for (const file of [...changes.added, ...changes.modified]) {
-      filesToApply[file.path] = { content: file.content };
-    }
-
-    console.log('[Gitleaf] Applying files to Overleaf...');
-    const applyResult = await OverleafClient.applyProjectFiles(
-      projectMeta.projectId,
-      projectMeta.csrfToken,
-      projectMeta.userId,
-      projectMeta.rootFolder,
-      filesToApply,
-      changes.deleted
-    );
-
-    const nextManifest = SyncEngine.createManifestAfterPull(
-      projectMeta.projectId,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch,
-      validRemoteFiles,
-      normalizeSubPath(linkConfig.github.subPath)
-    );
-    await Storage.setSyncManifest(nextManifest);
-
+    const next = SyncEngine.createManifestAfterPull(projectId, owner, repo, branch, files, subPath);
+    await Storage.setSyncManifest({ ...next, files: { ...scope.retained, ...next.files } });
     return {
       success: true,
       data: {
         message: 'Pull successful',
         changes: {
-          added: applyResult.added.length,
-          modified: applyResult.modified.length,
-          deleted: applyResult.deleted.length,
+          added: result.added.length,
+          modified: result.modified.length,
+          deleted: result.deleted.length,
         },
       },
     };
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Unknown error during pull';
-    console.error('[Gitleaf] Pull failed:', errorMsg);
-    return {
-      success: false,
-      error: errorMsg,
-    };
-  }
-}
-
-async function handlePreviewPush(
-  tabId: number,
-  payload?: Record<string, unknown>
-): Promise<ServiceWorkerResponse> {
-  try {
-    const projectMeta = getProjectMeta(tabId, payload);
-    if (!projectMeta) {
-      return { success: false, error: 'No project found on this tab' };
-    }
-
-    const linkConfig = await Storage.getLinkConfig(projectMeta.projectId);
-    if (!linkConfig) {
-      return { success: false, error: 'Project is not linked to GitHub' };
-    }
-
-    const currentFiles = await OverleafClient.getProjectFiles(projectMeta.projectId);
-    const ignorePatterns = await Storage.getIgnorePatterns();
-    const ignoredFilteredFiles = SyncEngine.filterIgnoredFiles(currentFiles, ignorePatterns);
-    const { valid: validFiles } = OverleafClient.filterLargeFiles(ignoredFilteredFiles);
-
-    const manifest = await Storage.getSyncManifest(projectMeta.projectId);
-    const changes = SyncEngine.detectPushChanges(validFiles, manifest);
-
-    return {
-      success: true,
-      data: {
-        preview: {
-          added: changes.added.map((f) => f.path),
-          modified: changes.modified.map((f) => f.path),
-          deleted: changes.deleted,
-        },
-      },
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    };
-  }
-}
-
-async function handlePreviewPull(
-  tabId: number,
-  payload?: Record<string, unknown>
-): Promise<ServiceWorkerResponse> {
-  try {
-    const projectMeta = getProjectMeta(tabId, payload);
-    if (!projectMeta) {
-      return { success: false, error: 'No project found on this tab' };
-    }
-
-    const linkConfig = await Storage.getLinkConfig(projectMeta.projectId);
-    if (!linkConfig) {
-      return { success: false, error: 'Project is not linked to GitHub' };
-    }
-
-    const githubToken = await Storage.getGitHubToken();
-    if (!githubToken) {
-      return { success: false, error: 'Not authenticated with GitHub' };
-    }
-
-    const remoteFiles = await GitHubClient.getRepositoryFiles(
-      githubToken.accessToken,
-      linkConfig.github.owner,
-      linkConfig.github.repo,
-      linkConfig.github.branch,
-      normalizeSubPath(linkConfig.github.subPath)
-    );
-    const ignorePatterns = await Storage.getIgnorePatterns();
-    const filteredRemoteFiles: GitHubClient.GitHubFileTreeWithHashes = {};
-    for (const [path, file] of Object.entries(remoteFiles)) {
-      if (!ignorePatterns.some((pattern) => SyncEngine.matchesIgnorePattern(path, pattern))) {
-        filteredRemoteFiles[path] = file;
-      }
-    }
-
-    const validRemoteFiles: GitHubClient.GitHubFileTreeWithHashes = {};
-    for (const [path, file] of Object.entries(filteredRemoteFiles)) {
-      if (file.content.length <= 100 * 1024 * 1024) {
-        validRemoteFiles[path] = file;
-      }
-    }
-
-    const manifest = await Storage.getSyncManifest(projectMeta.projectId);
-    const changes = SyncEngine.detectPullChanges(validRemoteFiles, manifest);
-
-    return {
-      success: true,
-      data: {
-        preview: {
-          added: changes.added.map((f) => f.path),
-          modified: changes.modified.map((f) => f.path),
-          deleted: changes.deleted,
-        },
-      },
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    };
+    return { success: false, error: error instanceof Error ? error.message : 'Sync failed' };
   }
 }
 
@@ -629,8 +369,11 @@ async function handleLinkGitHub(
 
     const owner = payload.owner;
     const repo = payload.repo;
-    const branch = (payload.branch as string) || 'main';
-    const subPath = normalizeSubPath(typeof payload.subPath === 'string' ? payload.subPath : undefined);
+    const branch = typeof payload.branch === 'string' ? payload.branch.trim() : '';
+    if (!branch) return { success: false, error: 'Branch is required' };
+    const subPath = normalizeSubPath(
+      typeof payload.subPath === 'string' ? payload.subPath : undefined
+    );
 
     // Create link config
     const linkConfig: LinkConfig = {
@@ -642,7 +385,7 @@ async function handleLinkGitHub(
         branch,
         subPath,
       },
-      syncDirection: 'push', // Phase 1: push only
+      syncDirection: 'push',
       createdAt: new Date().toISOString(),
     };
 
@@ -660,7 +403,9 @@ async function handleLinkGitHub(
   }
 }
 
-async function handleSetGitHubToken(payload?: Record<string, unknown>): Promise<ServiceWorkerResponse> {
+async function handleSetGitHubToken(
+  payload?: Record<string, unknown>
+): Promise<ServiceWorkerResponse> {
   try {
     const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
     if (!token) {

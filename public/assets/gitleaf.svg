@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Gitleaf</title>
+  <defs>
+    <linearGradient id="jade" x2="0.8" y2="1">
+      <stop stop-color="#0AA677"/>
+      <stop offset="1" stop-color="#00634F"/>
+    </linearGradient>
+    <mask id="leaf">
+      <path fill="white" d="M30 93C17 56 41 33 76 30Q94 28 103 22C106 76 84 109 39 99Z"/>
+      <path d="M27 103 79 51M51 79V57" fill="none" stroke="black" stroke-width="8" stroke-linecap="round"/>
+      <circle cx="79" cy="51" r="8"/>
+      <circle cx="51" cy="57" r="8"/>
+    </mask>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#jade)"/>
+  <rect width="128" height="128" mask="url(#leaf)" fill="white"/>
+</svg>
